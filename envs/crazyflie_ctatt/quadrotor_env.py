@@ -151,6 +151,19 @@ class QuadrotorEnvCfg(DirectRLEnvCfg):
     has_end_effector = False
     num_joints = 0
     skip_motor_dynamics = False
+    # --- B3 firmware inner loop + identified motor model. 'default' keeps the original model unchanged. ---
+    actuator_model = "default"                 # "default" | "b3_firmware"
+    fw_rate_kp = [150.0, 150.0, 120.0]         # CF21BL rate PID (roll, pitch, yaw): PWM counts per deg/s
+    fw_rate_ki = [250.0, 250.0, 16.7]          # bot's pid_rate params (2026-10-31): roll/pitch ki 250, yaw ki 16.7
+    fw_rate_kd = [2.0, 2.0, 0.0]               # D on the measured rate, as in the firmware pid.c
+    fw_rate_ilimit = [33.3, 33.3, 166.7]
+    fw_pwm_to_thrust = [0.126414663, 0.187453678, 0.0]  # per-motor thrust F = a u^2 + b u + c (N), u = PWM / 65535
+    fw_idle_pwm = 10000                        # CF21BL idle thrust (PWM counts)
+    fw_motor_tau = 0.012                       # s, rotor lag (sysID 2026-10-31); DR via dr_dict['tau_m'] scales it
+    fw_motor_delay_steps = 12                  # physics steps from PWM command to rotor response (sysID 2026-10-31)
+    fw_inertia = [0.0, 0.0, 0.0]               # body inertia override Ixx, Iyy, Izz (kg m^2); 0 keeps the URDF value
+    fw_thrust_scale = 1.0                      # multiplies the thrust curve (evaluator: 0.043/0.047 emulates a 47 g drone on the 43 g physics body)
+    latency_delay_steps_range = [0, 0]         # if max > 0: policy action delay drawn per episode in [min, max] policy steps (4 ms each); max <= control_latency_steps
 
     control_mode = "CTATT" # "CTBM" or "CTATT" or "CTBR"
     pd_loop_decimation = sim_rate_hz // pd_loop_rate_hz # decimation from sim physics rate
@@ -577,6 +590,16 @@ class QuadrotorEnv(DirectRLEnv):
         self._arm_length = self.cfg.arm_length * torch.ones(self.num_envs, device=self.device)
         self._k_m = self.cfg.k_m * torch.ones(self.num_envs, device=self.device)
         self._k_eta = self.cfg.k_eta * torch.ones(self.num_envs, device=self.device)
+        # B3 firmware inner loop state (used only when actuator_model == 'b3_firmware')
+        _a, _b, _c = self.cfg.fw_pwm_to_thrust
+        self._fw_fmax = float(_a + _b + _c)
+        self._fw_s = torch.zeros(self.num_envs, 4, device=self.device)
+        self._fw_buf = torch.zeros(int(self.cfg.fw_motor_delay_steps) + 1, self.num_envs, 4, device=self.device)
+        self._fw_integ = torch.zeros(self.num_envs, 3, device=self.device)
+        self._fw_prev_meas = torch.zeros(self.num_envs, 3, device=self.device)
+        self._fw_out = torch.zeros(self.num_envs, 3, device=self.device)
+        self._fw_thrust_pwm = torch.zeros(self.num_envs, device=self.device)
+        self._fw_hover_a0 = torch.zeros(self.num_envs, device=self.device)
         self._kp_att = self.cfg.kp_att * torch.ones(self.num_envs, device=self.device)
         self._kd_att = self.cfg.kd_att * torch.ones(self.num_envs, device=self.device)
 
@@ -661,6 +684,7 @@ class QuadrotorEnv(DirectRLEnv):
                 "pos_fine",
                 "pos_error",
                 "ori_error",
+                "yaw_error",
                 "previous_thrust",
                 "previous_attitude",
                 "previous_action",
@@ -733,6 +757,17 @@ class QuadrotorEnv(DirectRLEnv):
             self.inertia_tensor = self._robot.root_physx_view.get_inertias()[0, self._body_id, :].view(-1, 3, 3).tile(self.num_envs, 1, 1).to(self.device)
             self.default_inertia = self._robot.root_physx_view.get_inertias()[0, self._body_id, :].to(self.device)
         self._robot_inertia = self.inertia_tensor.clone().to(self.device)
+        if getattr(self.cfg, 'actuator_model', 'default') == 'b3_firmware' and max(self.cfg.fw_inertia) > 0.0:
+            _I = self.inertia_tensor[0].clone()
+            for _k in range(3):
+                if self.cfg.fw_inertia[_k] > 0.0: _I[_k, _k] = self.cfg.fw_inertia[_k]
+            _new = self._robot.root_physx_view.get_inertias().clone().to(self.device)
+            _new[:, self._body_id] = _I.reshape(9)
+            self._robot.root_physx_view.set_inertias(_new.cpu(), torch.arange(self.num_envs).cpu())
+            self.inertia_tensor = _I.unsqueeze(0).tile(self.num_envs, 1, 1)
+            self.default_inertia = _I.clone()
+            self._robot_inertia = self.inertia_tensor.clone()
+            print('[Isaac Env: b3_firmware] body inertia set to', torch.diagonal(_I).tolist())
 
         # Visualization setup
         if self.cfg.viz_mode == "triad" or self.cfg.viz_mode == "frame":
@@ -860,6 +895,9 @@ class QuadrotorEnv(DirectRLEnv):
         self._action_history = torch.roll(self._action_history, shifts=1, dims=1) # roll the action history to make room for the new action
         self._action_history[:, 0] = self._actions.clone().clamp(-1.0, 1.0) # add the new action to the history
         self.pd_loop_counter = 0
+        if getattr(self.cfg, 'actuator_model', 'default') == 'b3_firmware' and self.cfg.control_mode == 'CTBR':
+            self._fw_thrust_pwm = (self._actions[:, 0] + 1.0) / 2.0 * 65535.0   # controller_rl.c: actuatorThrust
+            return
 
 
 
@@ -905,6 +943,9 @@ class QuadrotorEnv(DirectRLEnv):
         # print("--------------------------\n")
 
     def _apply_action(self):
+        if getattr(self.cfg, 'actuator_model', 'default') == 'b3_firmware' and self.cfg.control_mode == 'CTBR':
+            self._fw_apply_action()
+            return
         # Skip low-level motor dynamics
         if self.cfg.skip_motor_dynamics:
             self._thrust[:, 0, 2] = self._wrench_des[:, 0]
@@ -963,6 +1004,69 @@ class QuadrotorEnv(DirectRLEnv):
         self._thrust[:, 0, 2] = wrench[:, 0]
         self._moment[:, 0, :] = wrench[:, 1:]
         self._robot.set_external_force_and_torque(self._thrust, self._moment, body_ids=self._body_id)
+
+    def _fw_reset(self, env_ids):
+        """Hover state of the firmware loop: rotor state, delay line, PID memory and the hover thrust action."""
+        a, b, c = self.cfg.fw_pwm_to_thrust
+        scale = self._k_eta[env_ids] / self.cfg.k_eta * self.cfg.fw_thrust_scale
+        f_h = ((self._robot_weight[env_ids] / 4.0) / scale - c).clamp(min=0.0)
+        u_h = ((-b + torch.sqrt(b * b + 4.0 * a * f_h)) / (2.0 * a)).clamp(0.0, 1.0)
+        s_h = torch.sqrt((a * u_h * u_h + b * u_h + c) / self._fw_fmax)
+        self._fw_s[env_ids] = s_h.unsqueeze(1).repeat(1, 4)
+        self._fw_buf[:, env_ids] = s_h.view(1, -1, 1).repeat(self._fw_buf.shape[0], 1, 4)
+        self._fw_integ[env_ids] = 0.0
+        self._fw_prev_meas[env_ids] = 0.0
+        self._fw_out[env_ids] = 0.0
+        self._fw_hover_a0[env_ids] = 2.0 * u_h - 1.0
+        self._fw_thrust_pwm[env_ids] = u_h * 65535.0
+        self._action_queue[:, env_ids, 0] = (2.0 * u_h - 1.0).unsqueeze(0)
+
+    def _fw_apply_action(self):
+        """CF21BL firmware chain: rate PID (500 Hz, deg/s, D on measurement) -> legacy mixer in PWM counts ->
+        powerDistributionCap (lower all motors by the excess, floor at idle) -> measured thrust curve F(u) ->
+        PWM-to-rotor delay -> first-order rotor lag -> body wrench."""
+        if self.pd_loop_counter % self.cfg.pd_loop_decimation == 0:
+            dt_pid = 1.0 / self.cfg.pd_loop_rate_hz
+            meas = torch.rad2deg(self._robot.data.root_ang_vel_b)
+            des = torch.zeros_like(meas)
+            des[:, :2] = torch.rad2deg(self.cfg.body_rate_scale_xy * self._actions[:, 1:3])
+            des[:, 2] = torch.rad2deg(self.cfg.body_rate_scale_z * self._actions[:, 3])
+            kp = torch.tensor(self.cfg.fw_rate_kp, device=self.device)
+            ki = torch.tensor(self.cfg.fw_rate_ki, device=self.device)
+            kd = torch.tensor(self.cfg.fw_rate_kd, device=self.device)
+            il = torch.tensor(self.cfg.fw_rate_ilimit, device=self.device)
+            err = des - meas
+            self._fw_integ = torch.maximum(torch.minimum(self._fw_integ + err * dt_pid, il), -il)
+            deriv = -(meas - self._fw_prev_meas) / dt_pid
+            self._fw_prev_meas = meas
+            out = (kp * err + ki * self._fw_integ + kd * deriv).clamp(-32767.0, 32767.0)
+            off = self._fw_thrust_pwm <= 0.0          # controller_rl.c zero-thrust guard: no torque, PIDs reset
+            out[off] = 0.0
+            self._fw_integ[off] = 0.0
+            self._fw_out = out
+        self.pd_loop_counter += 1
+        sr = torch.sign(self._rotor_positions[:, :, 1])      # motors that add +x torque
+        sp = torch.sign(-self._rotor_positions[:, :, 0])     # motors that add +y torque
+        sy = torch.sign(self._rotor_directions.float())      # motors that add +z torque
+        pwm = (self._fw_thrust_pwm.unsqueeze(1) + sr * (self._fw_out[:, 0:1] / 2.0)
+               + sp * (self._fw_out[:, 1:2] / 2.0) + sy * self._fw_out[:, 2:3])
+        red = (pwm.max(dim=1, keepdim=True).values - 65535.0).clamp(min=0.0)
+        pwm = torch.clamp(pwm - red, min=float(self.cfg.fw_idle_pwm))
+        u = pwm / 65535.0
+        a, b, c = self.cfg.fw_pwm_to_thrust
+        s_cmd = torch.sqrt(((a * u * u + b * u + c) / self._fw_fmax).clamp(min=0.0))
+        self._fw_buf = torch.roll(self._fw_buf, shifts=1, dims=0)
+        self._fw_buf[0] = s_cmd
+        s_del = self._fw_buf[int(self.cfg.fw_motor_delay_steps)]
+        tau = self.cfg.fw_motor_tau * (self._tau_m / self.cfg.tau_m)
+        alpha = torch.exp(-self.physics_dt / tau).unsqueeze(1)
+        self._fw_s = alpha * self._fw_s + (1.0 - alpha) * s_del
+        forces = self._fw_fmax * (self._k_eta / self.cfg.k_eta * self.cfg.fw_thrust_scale).unsqueeze(1) * self._fw_s ** 2
+        wrench = torch.bmm(self.f_to_TM, forces.unsqueeze(2)).squeeze(2)
+        self._thrust[:, 0, 2] = wrench[:, 0]
+        self._moment[:, 0, :] = wrench[:, 1:]
+        self._robot.set_external_force_and_torque(self._thrust, self._moment, body_ids=self._body_id)
+
 
     def _apply_curriculum(self, total_timesteps):
         """
@@ -1355,6 +1459,19 @@ class QuadrotorEnv(DirectRLEnv):
 
         ori_error = isaac_math_utils.quat_error_magnitude(goal_ori_w, base_ori_w)
 
+        # Heading error is treated separately from the distance-conditioned
+        # full-orientation term. This keeps yaw relevant throughout the
+        # maneuver while still allowing aggressive roll/pitch motion.
+        base_yaw = math_utils.yaw_from_quat(base_ori_w)
+        goal_yaw = math_utils.yaw_from_quat(goal_ori_w)
+        yaw_delta = goal_yaw - base_yaw
+        yaw_error = torch.abs(
+            torch.atan2(
+                torch.sin(yaw_delta),
+                torch.cos(yaw_delta),
+            )
+        )
+
         if self.cfg.trajectory_horizon > 0:
             lin_vel_error_w = self._pos_traj[1, :, :, 0] - lin_vel_w
         else:
@@ -1446,6 +1563,7 @@ class QuadrotorEnv(DirectRLEnv):
                 "pos_fine": (self.cfg.pos_fine_mix * pos_fine_distance + self.cfg.hover_quality_mix * hover_quality) * self.cfg.pos_fine_reward_scale * time_scale,
                 "pos_error": pos_error * self.cfg.pos_error_reward_scale * time_scale,
                 "ori_error": ori_error * self.cfg.ori_error_reward_scale * ori_weight * time_scale,
+                "yaw_error": yaw_error * self.cfg.yaw_error_reward_scale * time_scale,
                 "previous_thrust": action_thrust_error * self.cfg.previous_thrust_reward_scale * smooth_weight * time_scale,
                 "previous_attitude": action_att_error * self.cfg.previous_attitude_reward_scale * smooth_weight * time_scale,
                 "previous_action": (0.50 * previous_action_error + 0.25 * action_mean_error + 0.25 * action_delta_mean_error) * self.cfg.previous_action_norm_reward_scale * smooth_weight * time_scale,
@@ -1648,6 +1766,8 @@ class QuadrotorEnv(DirectRLEnv):
         hover_actions[:, 0] = 2.0 * (self._robot_weight[env_ids] / (4.0 * self.max_thrust[env_ids])) - 1.0
         hover_actions[:, 0] = hover_actions[:, 0].clamp(-1.0, 1.0)
         self._action_queue[:, env_ids, :] = hover_actions.unsqueeze(0).repeat(self._action_queue.shape[0], 1, 1)
+        if getattr(self.cfg, 'actuator_model', 'default') == 'b3_firmware':
+            self._fw_reset(env_ids)
 
     def initialize_trajectories(self, env_ids):
         """
@@ -1739,6 +1859,8 @@ class QuadrotorEnv(DirectRLEnv):
 
         self._motor_speeds[env_ids] = torch.sqrt(self._robot_weight[env_ids] / (4 * self._k_eta[env_ids])).unsqueeze(1).tile((1, 4)).to(self.device)
         self.max_thrust[env_ids] = self.cfg.motor_speed_max**2 * self._k_eta[env_ids]
+        if getattr(self.cfg, 'actuator_model', 'default') == 'b3_firmware':
+            self._fw_reset(env_ids)
 
         if self.cfg.dr_dict.get("control_latency_steps", 0) > 0:
             dr_range = int(self.cfg.dr_dict["control_latency_steps"])
@@ -1749,6 +1871,11 @@ class QuadrotorEnv(DirectRLEnv):
             )
         else:
             self._control_latency_steps[env_ids] = int(self.cfg.control_latency_steps)
+        # policy-action delay band (identified 2026-11-01: real hover wobble matches 24-36 ms). Off when max == 0.
+        _lr = getattr(self.cfg, 'latency_delay_steps_range', [0, 0])
+        if int(_lr[1]) > 0:
+            _d = torch.randint(int(_lr[0]), int(_lr[1]) + 1, (env_ids.shape[0],), device=self.device)
+            self._control_latency_steps[env_ids] = (int(self.cfg.control_latency_steps) - _d).clamp(min=0)
 
         if 0 in env_ids:
             print("[Isaac Env: Domain Randomization] Domain randomization applied:")

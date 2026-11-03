@@ -1,0 +1,43 @@
+{
+  "benchmark_name": "hardware_policy_aggressiveness",
+  "task": "Isaac-Crazyflie-0DOF-Hover-v0",
+  "horizontal_distance_m": 2.1,
+  "horizontal_angle_deg": 90.0,
+  "vertical_offset_m": 0.0,
+  "initial_yaw_deg": 0.0,
+  "goal_yaw_deg": 0.0,
+  "duration_s": 4.0,
+  "policies": [
+    {
+      "label": "June deployed 250Hz policy",
+      "run": "2026-05-20_15-56-18_CTBR_250Hz_128_128_updated_URDF_prev_br_penalty_-0.1_br_norm_-0.05",
+      "checkpoint": "model_749.pt"
+    },
+    {
+      "label": "ftFW_r50 seed 42",
+      "run": "2026-10-31_16-55-36_ftFW_r50_s42",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftFW_r70_ori0_perr2 seed 1",
+      "run": "2026-10-31_17-47-40_ftFW_r70_ori0_perr2_s1",
+      "checkpoint": "model_1248.pt"
+    }
+  ],
+  "seed": 0,
+  "pre_hover_s": 2.0,
+  "settling_dwell_s": 0.5,
+  "output_dir": "runs/fwlat_d12",
+  "benchmark_plant": {
+    "mass": 0.043,
+    "k_eta": 0.247,
+    "actuator_model": "b3_firmware",
+    "fw_thrust_scale": 0.9149,
+    "fw_inertia": [
+      3.8426e-05,
+      2.0128e-05,
+      3.2021e-05
+    ]
+  },
+  "benchmark_control_delay_steps": 12
+}

@@ -1,0 +1,99 @@
+{
+  "benchmark_name": "hardware_policy_aggressiveness",
+  "task": "Isaac-Crazyflie-0DOF-Hover-v0",
+  "horizontal_distance_m": 2.1,
+  "horizontal_angle_deg": 90.0,
+  "vertical_offset_m": 0.0,
+  "initial_yaw_deg": 0.0,
+  "goal_yaw_deg": 0.0,
+  "duration_s": 4.0,
+  "policies": [
+    {
+      "label": "June deployed 250Hz policy",
+      "run": "2026-05-20_15-56-18_CTBR_250Hz_128_128_updated_URDF_prev_br_penalty_-0.1_br_norm_-0.05",
+      "checkpoint": "model_749.pt"
+    },
+    {
+      "label": "ftN_r50 seed 42",
+      "run": "2026-10-29_22-54-47_ftN_r50_s42",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftN_r50 seed 1",
+      "run": "2026-10-30_00-34-54_ftN_r50_s1",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftN_r50 seed 2",
+      "run": "2026-10-30_02-16-31_ftN_r50_s2",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftN_r55 seed 42",
+      "run": "2026-10-29_22-54-47_ftN_r55_s42",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftN_r55 seed 1",
+      "run": "2026-10-30_00-35-01_ftN_r55_s1",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftN_r55 seed 2",
+      "run": "2026-10-30_02-16-50_ftN_r55_s2",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftN_r70 seed 42",
+      "run": "2026-10-29_23-44-34_ftN_r70_s42",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftN_r70 seed 1",
+      "run": "2026-10-30_01-25-38_ftN_r70_s1",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftN_r70 seed 2",
+      "run": "2026-10-30_03-07-10_ftN_r70_s2",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftN_r70_ori025 seed 42",
+      "run": "2026-10-29_23-44-46_ftN_r70_ori025_s42",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftN_r70_ori025 seed 1",
+      "run": "2026-10-30_01-25-46_ftN_r70_ori025_s1",
+      "checkpoint": "model_1248.pt"
+    },
+    {
+      "label": "ftN_r70_ori025 seed 2",
+      "run": "2026-10-30_03-07-24_ftN_r70_ori025_s2",
+      "checkpoint": "model_1248.pt"
+    }
+  ],
+  "seed": 0,
+  "pre_hover_s": 2.0,
+  "settling_dwell_s": 0.5,
+  "output_dir": "runs/ftn_eval_low",
+  "benchmark_plant": {
+    "mass": 0.043,
+    "Ixx": 2.4255e-05,
+    "Iyy": 1.865e-05,
+    "Izz": 3.93e-05,
+    "arm_length": 0.05,
+    "k_eta": 0.2251,
+    "k_m": 7.8e-10,
+    "k_torque": 0.003987,
+    "tau_m": 0.051,
+    "motor_speed_min": 0.0,
+    "motor_speed_max": 1.0,
+    "init_motor_speed": 0.1,
+    "kp_omega": 75.0,
+    "kd_omega": 10.0,
+    "control_latency_steps": 12
+  },
+  "benchmark_control_delay_steps": 0
+}

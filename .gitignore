@@ -188,3 +188,11 @@ rl/*baseline*
 .vscode/
 
 # Allow specific files to be tracked by using force-add (git add -f file.png)
+
+# local experiment artifacts
+runs/
+rl/logs/
+*.pre_fw
+*.pre_obs
+*.pre_zpen
+eval_*.log

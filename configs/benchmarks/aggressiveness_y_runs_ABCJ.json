@@ -1,0 +1,69 @@
+{
+  "benchmark_name": "hardware_policy_aggressiveness",
+  "task": "Isaac-Crazyflie-0DOF-Hover-v0",
+  "horizontal_distance_m": 2.1,
+  "horizontal_angle_deg": 90.0,
+  "vertical_offset_m": 0.0,
+  "initial_yaw_deg": 0.0,
+  "goal_yaw_deg": 0.0,
+  "duration_s": 4.0,
+  "policies": [
+    {
+      "label": "June deployed 250Hz policy",
+      "run": "2026-05-20_15-56-18_CTBR_250Hz_128_128_updated_URDF_prev_br_penalty_-0.1_br_norm_-0.05",
+      "checkpoint": "model_749.pt"
+    },
+    {
+      "label": "August deployed 250Hz policy",
+      "run": "2026-07-13_20-14-18_CTBR_250Hz_128_128_updated_URDF_prev_br_penalty_-0.1_br_norm_-0.05",
+      "checkpoint": "model_749.pt"
+    },
+    {
+      "label": "October deployed 5.5radps XY policy",
+      "run": "2026-10-05_17-25-55_CTBR_250Hz_128_128_updated_URDF_prev_br_penalty_-0.1_br_norm_-0.05",
+      "checkpoint": "model_749.pt"
+    },
+    {
+      "label": "RunA candidate",
+      "run": "2026-10-08_11-24-20_RunA_June_rate5p5",
+      "checkpoint": "model_749.pt"
+    },
+    {
+      "label": "RunB candidate",
+      "run": "2026-10-08_11-24-20_RunB_Oct_juneRadius",
+      "checkpoint": "model_749.pt"
+    },
+    {
+      "label": "RunC candidate",
+      "run": "2026-10-08_14-30-47_RunC_RunB_yaw2",
+      "checkpoint": "model_749.pt"
+    },
+    {
+      "label": "RunJ2 candidate",
+      "run": "2026-10-08_14-30-48_RunJ2_June_seed1",
+      "checkpoint": "model_749.pt"
+    }
+  ],
+  "seed": 0,
+  "pre_hover_s": 2.0,
+  "settling_dwell_s": 0.5,
+  "output_dir": "runs/aggressiveness_original_sim_policy_progression_y_with_runs_ABCJ",
+  "benchmark_plant": {
+    "mass": 0.04,
+    "Ixx": 2.4255e-05,
+    "Iyy": 1.865e-05,
+    "Izz": 3.93e-05,
+    "arm_length": 0.05,
+    "k_eta": 0.338,
+    "k_m": 7.8e-10,
+    "k_torque": 0.003987,
+    "tau_m": 0.051,
+    "motor_speed_min": 0.0,
+    "motor_speed_max": 1.0,
+    "init_motor_speed": 0.1,
+    "kp_omega": 75.0,
+    "kd_omega": 10.0,
+    "control_latency_steps": 12
+  },
+  "benchmark_control_delay_steps": 0
+}
