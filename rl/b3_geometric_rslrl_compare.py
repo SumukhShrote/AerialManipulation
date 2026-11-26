@@ -74,15 +74,26 @@ parser.add_argument(
     type=float,
     default=4.0,
 )
+parser.add_argument(
+    "--video",
+    action="store_true",
+    help="Record the B3 geometric replay to video.",
+)
 
 AppLauncher.add_app_launcher_args(parser)
 
 # Parse this script's CLI while preserving any Hydra overrides.
 args_cli, hydra_args = parser.parse_known_args()
 
-# hydra_task_config parses sys.argv again. Remove the arguments already
-# consumed by argparse and leave only genuine Hydra overrides.
+# The B3/Mellinger comparison is intentionally non-rendering.
+# The parent RL evaluation may use --video, but phase 2 must always
+# run headless and produce only traces, metrics, and plots.
+args_cli.video = False
+args_cli.enable_cameras = False
+args_cli.headless = True
+
 sys.argv = [sys.argv[0]] + hydra_args
+
 
 app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
@@ -928,24 +939,18 @@ def main(
         )
 
     # -------------------------------------------------------------------------
-    # This clean backend currently reproduces the validated zero-latency B3
-    # geometric benchmark. Do not silently ignore future nonzero-latency cases.
+    # The captured latency belongs to the RL rollout only.
+    #
+    # Preserve it as provenance for the RL case, but DO NOT transfer it to the
+    # B3 geometric controller. The geometric baseline is intentionally
+    # zero-latency and applies its commanded body wrench directly to PhysX.
     # -------------------------------------------------------------------------
-    physical_delay_s = float(
+    rl_physical_delay_s = float(
         latency.get(
             "physical_delay_seconds",
             0.0,
         )
     )
-
-    if abs(
-        physical_delay_s
-    ) > 1.0e-9:
-        raise RuntimeError(
-            "Clean B3 geometric backend currently supports the validated "
-            "zero-latency benchmark only. Captured delay was "
-            f"{physical_delay_s:.9f} s."
-        )
 
     sim_dt = float(
         env_cfg.sim.dt
@@ -1025,7 +1030,45 @@ def main(
     envs_gym = gym.make(
         args_cli.task,
         cfg=env_cfg,
+        render_mode=(
+            "rgb_array"
+            if args_cli.video
+            else None
+        ),
     )
+
+    if args_cli.video:
+        geometric_video_dir = (
+            Path(args_cli.output_dir)
+            .expanduser()
+            .resolve()
+            / "b3_geometric_video"
+        )
+        geometric_video_dir.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        envs_gym = gym.wrappers.RecordVideo(
+            envs_gym,
+            video_folder=str(
+                geometric_video_dir
+            ),
+            step_trigger=lambda step: step == 0,
+            video_length=int(
+                round(
+                    horizon_s
+                    * GEOMETRIC_RATE_HZ
+                )
+            ),
+            name_prefix="b3_geometric",
+            disable_logger=True,
+        )
+
+        print(
+            "[B3 geometric comparison] video: "
+            f"{geometric_video_dir}"
+        )
 
     env = envs_gym.unwrapped
 
@@ -1925,20 +1968,20 @@ def main(
         trace_path,
     )
 
-    # Simple, correctly-labelled 3D distance-to-EE-goal plot.
-    rl_distance_3d = np.linalg.norm(
-        rl_ee_pos - goal_np[None, :],
+    # Simple, correctly-labelled 2D XY distance-to-EE-goal plot.
+    rl_distance_xy = np.linalg.norm(
+        rl_ee_pos[:, :2] - goal_np[None, :2],
         axis=1,
     )
 
-    b3_distance_3d = np.linalg.norm(
-        b3_ee_pos.numpy() - goal_np[None, :],
+    b3_distance_xy = np.linalg.norm(
+        b3_ee_pos.numpy()[:, :2] - goal_np[None, :2],
         axis=1,
     )
 
     rl_t = (
         np.arange(
-            len(rl_distance_3d),
+            len(rl_distance_xy),
             dtype=np.float64,
         )
         / rl_rate_hz
@@ -1946,7 +1989,7 @@ def main(
 
     b3_t = (
         np.arange(
-            len(b3_distance_3d),
+            len(b3_distance_xy),
             dtype=np.float64,
         )
         / GEOMETRIC_RATE_HZ
@@ -1958,28 +2001,28 @@ def main(
 
     plt.plot(
         rl_t,
-        rl_distance_3d,
+        rl_distance_xy,
         label="RL",
     )
 
     plt.plot(
         b3_t,
-        b3_distance_3d,
+        b3_distance_xy,
         label="B3 Geometric",
     )
 
     plt.axhline(
-        SETTLE_3D_POSITION_THRESHOLD_M,
+        XY_SETTLE_POSITION_THRESHOLD_M,
         linestyle="--",
         linewidth=1.0,
-        label="3D settle threshold",
+        label="XY settle threshold",
     )
 
     plt.xlabel(
         "Time [s]"
     )
     plt.ylabel(
-        "3D EE distance to goal [m]"
+        "2D XY EE distance to goal [m]"
     )
     plt.title(
         "RL vs B3 Geometric"

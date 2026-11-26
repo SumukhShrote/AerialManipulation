@@ -37,28 +37,6 @@ parser.add_argument(
 )
 
 
-# RL_B3_GEOMETRIC_COMPARISON_BENCHMARK_V1
-parser.add_argument(
-    "--benchmark_pre_hover_s",
-    type=float,
-    default=2.0,
-    help=(
-        "Policy-controlled RL hover duration before the "
-        "--compare_b3_geometric position step."
-    ),
-)
-parser.add_argument(
-    "--benchmark_goal_offset",
-    type=float,
-    nargs=3,
-    default=(0.02416658, 0.37813187, 0.03000116),
-    metavar=("DX", "DY", "DZ"),
-    help=(
-        "World XYZ goal offset used for the RL-vs-Mellinger "
-        "comparison, relative to the initial end-effector target."
-    ),
-)
-
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
 # append AppLauncher cli args
@@ -263,11 +241,6 @@ if (
         str(_manifest["device"]),
     ]
 
-    if bool(_manifest["video"]):
-        _mellinger_command.append(
-            "--video"
-        )
-
     print()
     print("=" * 100)
     print(
@@ -313,10 +286,6 @@ if (
     _geometric_env.update(
         {
             "B3_BEHAVIOR_GEOM_ENABLE": "1",
-            "B3_PREHOVER_S": str(
-                args_cli.benchmark_pre_hover_s
-            ),
-            "B3_CONTINUE_FROM_PREHOVER": "1",
             "B3_REAL_GOAL_DELIVERY_DELAY_S": "0",
             "B3_GYRO_LPF_ENABLE": "0",
             "B3_DIFF_ACTUATOR_ENABLE": "0",
@@ -496,86 +465,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: RslRlOnPolic
     env_cfg.seed = args_cli.seed
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
     agent_cfg.device = env_cfg.sim.device
-
-    # =================================================================
-    # RL_B3_GEOMETRIC_COMPARISON_BENCHMARK_V1
-    # =================================================================
-    comparison_measurement_episode_length_s = float(
-        env_cfg.episode_length_s
-    )
-
-    if args_cli.compare_b3_geometric:
-        if args_cli.baseline:
-            raise ValueError(
-                "--compare_b3_geometric is for the trained RL policy, "
-                "not --baseline."
-            )
-
-        num_envs_compare = int(env_cfg.scene.num_envs)
-
-        if not (
-            0 <= int(args_cli.follow_robot) < num_envs_compare
-        ):
-            raise ValueError(
-                "--follow_robot must select a valid RL environment: "
-                f"got {args_cli.follow_robot} for "
-                f"{num_envs_compare} environment(s)."
-            )
-
-        if float(args_cli.benchmark_pre_hover_s) < 0.0:
-            raise ValueError(
-                "--benchmark_pre_hover_s must be >= 0."
-            )
-
-        # Static staging trajectory. The authoritative EE target is
-        # installed after RSL-RL's reset.
-        env_cfg.trajectory_type = "lissaajous"
-        env_cfg.trajectory_horizon = 0
-        env_cfg.random_shift_trajectory = False
-
-        env_cfg.lissajous_amplitudes = [
-            0.0, 0.0, 0.0, 0.0
-        ]
-        env_cfg.lissajous_amplitudes_rand_ranges = [
-            0.0, 0.0, 0.0, 0.0
-        ]
-        env_cfg.lissajous_frequencies = [
-            0.0, 0.0, 0.0, 0.0
-        ]
-        env_cfg.lissajous_frequencies_rand_ranges = [
-            0.0, 0.0, 0.0, 0.0
-        ]
-        env_cfg.lissajous_phases = [
-            0.0, 0.0, 0.0, 0.0
-        ]
-        env_cfg.lissajous_phases_rand_ranges = [
-            0.0, 0.0, 0.0, 0.0
-        ]
-        env_cfg.lissajous_offsets = [
-            0.0, 0.0, 3.0, 0.0
-        ]
-        env_cfg.lissajous_offsets_rand_ranges = [
-            0.0, 0.0, 0.0, 0.0
-        ]
-
-        # "fixed" deliberately injects a -360 deg/s roll state in this
-        # environment, so use rand with zero ranges instead.
-        env_cfg.init_cfg = "rand"
-        env_cfg.init_pos_ranges = [0.0, 0.0, 0.0]
-        env_cfg.init_lin_vel_ranges = [0.0, 0.0, 0.0]
-        env_cfg.init_yaw_ranges = [0.0]
-        env_cfg.init_ang_vel_ranges = [0.0, 0.0, 0.0]
-
-        if hasattr(env_cfg, "rotorpy_done"):
-            env_cfg.rotorpy_done = False
-
-        # The environment timeout includes the warm-up. Add the warm-up
-        # so that the measured phase still has the original full horizon.
-        env_cfg.episode_length_s = (
-            comparison_measurement_episode_length_s
-            + float(args_cli.benchmark_pre_hover_s)
-        )
-    
 
     # If ".hydra/config.yaml" is present, load some of the reward scalars from there
     if os.path.exists(os.path.join(log_dir, "params/env.yaml")):
@@ -867,500 +756,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: RslRlOnPolic
         obs_dict = extras.get("observations", envs.unwrapped._get_observations())
 
 
-    # =================================================================
-    # RL_B3_GEOMETRIC_COMPARISON_BENCHMARK_V1 — POST-RESET PREPARATION
-    # =================================================================
-    if args_cli.compare_b3_geometric:
-        benchmark_env = envs.unwrapped
-        benchmark_device = benchmark_env.device
-        benchmark_idx = int(args_cli.follow_robot)
-
-        env_ids_b3 = torch.tensor(
-            [benchmark_idx],
-            dtype=torch.long,
-            device=benchmark_device,
-        )
-
-        # -------------------------------------------------------------
-        # Exact level/stationary body start at local (0,0,3).
-        # -------------------------------------------------------------
-        env_origin_b3 = (
-            benchmark_env._terrain.env_origins[benchmark_idx]
-            .detach()
-            .clone()
-        )
-
-        root_pose_b3 = torch.zeros(
-            (1, 7),
-            dtype=benchmark_env._robot.data.root_state_w.dtype,
-            device=benchmark_device,
-        )
-
-        root_pose_b3[0, :3] = (
-            env_origin_b3
-            + torch.tensor(
-                [0.0, 0.0, 3.0],
-                dtype=root_pose_b3.dtype,
-                device=benchmark_device,
-            )
-        )
-
-        # Quaternion WXYZ.
-        root_pose_b3[0, 3] = 1.0
-
-        root_velocity_b3 = torch.zeros(
-            (1, 6),
-            dtype=benchmark_env._robot.data.root_state_w.dtype,
-            device=benchmark_device,
-        )
-
-        benchmark_env._robot.write_root_pose_to_sim(
-            root_pose_b3,
-            env_ids=env_ids_b3,
-        )
-
-        benchmark_env._robot.write_root_velocity_to_sim(
-            root_velocity_b3,
-            env_ids=env_ids_b3,
-        )
-
-        # Physically consistent hover rotor state.
-        hover_motor_b3 = (
-            float(
-                benchmark_env._robot_mass[
-                    benchmark_idx
-                ].item()
-            )
-            * 9.81
-            / (
-                4.0
-                * float(
-                    benchmark_env._k_eta[
-                        benchmark_idx
-                    ].item()
-                )
-            )
-        ) ** 0.5
-
-        benchmark_env._motor_speeds[benchmark_idx].fill_(
-            hover_motor_b3
-        )
-
-        if torch.is_tensor(
-            getattr(
-                benchmark_env,
-                "_motor_speeds_des",
-                None,
-            )
-        ):
-            benchmark_env._motor_speeds_des[benchmark_idx].fill_(
-                hover_motor_b3
-            )
-
-        # Zero command/history state at the beginning of policy warm-up.
-        for name in (
-            "_actions",
-            "_previous_action",
-            "_previous_omega_err",
-        ):
-            tensor = getattr(
-                benchmark_env,
-                name,
-                None,
-            )
-
-            if torch.is_tensor(tensor):
-                tensor[benchmark_idx].zero_()
-
-        for name in (
-            "_action_history",
-            "_state_history",
-        ):
-            tensor = getattr(
-                benchmark_env,
-                name,
-                None,
-            )
-
-            if torch.is_tensor(tensor):
-                tensor[benchmark_idx].zero_()
-
-        # Preserve the selected RL robot's realized/randomized
-        # control latency. Only clear its queued commands before
-        # policy-controlled pre-hover.
-        latency_tensor_b3 = getattr(
-            benchmark_env,
-            "_control_latency_steps",
-            None,
-        )
-
-        action_queue_b3 = getattr(
-            benchmark_env,
-            "_action_queue",
-            None,
-        )
-
-        if torch.is_tensor(action_queue_b3):
-            action_queue_b3[
-                benchmark_idx
-            ].zero_()
-
-        # Invalidate body lazy buffers after direct state writes.
-        robot_data_b3 = benchmark_env._robot.data
-
-        for buffer_name in (
-            "_body_com_vel_w",
-            "_body_link_vel_w",
-            "_body_state_w",
-            "_body_link_state_w",
-            "_body_com_state_w",
-        ):
-            buffer = getattr(
-                robot_data_b3,
-                buffer_name,
-                None,
-            )
-
-            if buffer is not None:
-                buffer.timestamp = -1.0
-
-        # -------------------------------------------------------------
-        # Establish the initial EE target.
-        #
-        # The RL policy remains an EE-goal policy. We do NOT convert it
-        # to a body-goal task here.
-        # -------------------------------------------------------------
-        ee_frame_b3 = (
-            "endeffector"
-            if bool(benchmark_env.cfg.has_end_effector)
-            else "body"
-        )
-
-        (
-            ee_pos_b3,
-            ee_quat_b3,
-            _ee_vel_b3,
-            _ee_ang_b3,
-        ) = benchmark_env.get_frame_state_from_task(
-            ee_frame_b3
-        )
-
-        benchmark_initial_ee_pos = (
-            ee_pos_b3[
-                benchmark_idx:benchmark_idx + 1
-            ]
-            .detach()
-            .clone()
-        )
-
-        benchmark_initial_ee_ori = (
-            ee_quat_b3[
-                benchmark_idx:benchmark_idx + 1
-            ]
-            .detach()
-            .clone()
-        )
-
-        benchmark_goal_state = {
-            "pos": benchmark_initial_ee_pos.clone(),
-            "ori": benchmark_initial_ee_ori.clone(),
-        }
-
-        original_update_goal_state_b3 = (
-            benchmark_env.update_goal_state
-        )
-
-        def _write_benchmark_goal_b3():
-            pos_b3 = benchmark_goal_state["pos"]
-            ori_b3 = benchmark_goal_state["ori"]
-
-            benchmark_env._desired_pos_w[
-                benchmark_idx
-            ].copy_(
-                pos_b3[0]
-            )
-
-            benchmark_env._desired_ori_w[
-                benchmark_idx
-            ].copy_(
-                ori_b3[0]
-            )
-
-            desired_pos_traj_b3 = getattr(
-                benchmark_env,
-                "_desired_pos_traj_w",
-                None,
-            )
-
-            if torch.is_tensor(
-                desired_pos_traj_b3
-            ):
-                desired_pos_traj_b3[
-                    benchmark_idx
-                ].copy_(
-                    pos_b3[0]
-                    .view(1, 3)
-                    .expand_as(
-                        desired_pos_traj_b3[
-                            benchmark_idx
-                        ]
-                    )
-                )
-
-            desired_ori_traj_b3 = getattr(
-                benchmark_env,
-                "_desired_ori_traj_w",
-                None,
-            )
-
-            if torch.is_tensor(
-                desired_ori_traj_b3
-            ):
-                desired_ori_traj_b3[
-                    benchmark_idx
-                ].copy_(
-                    ori_b3[0]
-                    .view(1, 4)
-                    .expand_as(
-                        desired_ori_traj_b3[
-                            benchmark_idx
-                        ]
-                    )
-                )
-
-        def _comparison_update_goal_state():
-            original_update_goal_state_b3()
-            _write_benchmark_goal_b3()
-
-        benchmark_env.update_goal_state = (
-            _comparison_update_goal_state
-        )
-
-        _write_benchmark_goal_b3()
-
-        # Fresh observation after exact plant/state/goal installation.
-        obs_dict = benchmark_env._get_observations()
-
-        # -------------------------------------------------------------
-        # RL-controlled pre-hover.
-        #
-        # No controller/policy/environment reset occurs at the command
-        # switch. Action history and previous-action state are therefore
-        # naturally populated by the policy itself.
-        # -------------------------------------------------------------
-        pre_hover_steps_b3 = int(
-            round(
-                float(
-                    args_cli.benchmark_pre_hover_s
-                )
-                * float(env_cfg.policy_rate_hz)
-            )
-        )
-
-        print()
-        print("=" * 100)
-        print("RL COMPARISON PRE-HOVER")
-        print("=" * 100)
-        print(
-            "policy rate        :",
-            env_cfg.policy_rate_hz,
-            "Hz",
-        )
-        print(
-            "pre-hover duration :",
-            float(args_cli.benchmark_pre_hover_s),
-            "s",
-        )
-        print(
-            "pre-hover steps    :",
-            pre_hover_steps_b3,
-        )
-        print(
-            "initial EE goal    :",
-            benchmark_initial_ee_pos[0]
-            .detach()
-            .cpu()
-            .numpy(),
-        )
-        print("=" * 100)
-
-        with torch.no_grad():
-            for pre_step_b3 in range(
-                pre_hover_steps_b3
-            ):
-                pre_action_b3 = agent(
-                    obs_dict["policy"]
-                )
-
-                (
-                    _obs_wrapped_b3,
-                    _reward_b3,
-                    dones_b3,
-                    extras_b3,
-                ) = envs.step(
-                    pre_action_b3
-                )
-
-                if bool(
-                    dones_b3[
-                        benchmark_idx
-                    ].item()
-                ):
-                    raise RuntimeError(
-                        "Selected RL benchmark robot "
-                        f"{benchmark_idx} terminated during "
-                        "pre-hover at step "
-                        f"{pre_step_b3 + 1}/"
-                        f"{pre_hover_steps_b3}."
-                    )
-
-                obs_dict = extras_b3.get(
-                    "observations",
-                    benchmark_env._get_observations(),
-                )
-
-        # Physical state immediately before the benchmark step.
-        (
-            pre_body_pos_b3,
-            pre_body_quat_b3,
-            pre_body_vel_b3,
-            pre_body_ang_b3,
-        ) = benchmark_env.get_frame_state_from_task(
-            "body"
-        )
-
-        (
-            pre_ee_pos_b3,
-            _pre_ee_quat_b3,
-            pre_ee_vel_b3,
-            _pre_ee_ang_b3,
-        ) = benchmark_env.get_frame_state_from_task(
-            ee_frame_b3
-        )
-
-        # From here onward, benchmark tensors represent exactly one
-        # robot: --follow_robot / benchmark_idx.
-        pre_body_pos_b3 = pre_body_pos_b3[
-            benchmark_idx:benchmark_idx + 1
-        ]
-        pre_body_quat_b3 = pre_body_quat_b3[
-            benchmark_idx:benchmark_idx + 1
-        ]
-        pre_body_vel_b3 = pre_body_vel_b3[
-            benchmark_idx:benchmark_idx + 1
-        ]
-        pre_body_ang_b3 = pre_body_ang_b3[
-            benchmark_idx:benchmark_idx + 1
-        ]
-
-        pre_ee_pos_b3 = pre_ee_pos_b3[
-            benchmark_idx:benchmark_idx + 1
-        ]
-        pre_ee_vel_b3 = pre_ee_vel_b3[
-            benchmark_idx:benchmark_idx + 1
-        ]
-
-        # Apply the exact recorded real-flight XYZ displacement to the
-        # EE goal. The reference point is the ORIGINAL hover target,
-        # not whatever small physical drift exists after warm-up.
-        goal_offset_b3 = torch.tensor(
-            args_cli.benchmark_goal_offset,
-            dtype=benchmark_initial_ee_pos.dtype,
-            device=benchmark_device,
-        ).view(1, 3)
-
-        benchmark_final_ee_goal = (
-            benchmark_initial_ee_pos
-            + goal_offset_b3
-        )
-
-        benchmark_goal_state["pos"] = (
-            benchmark_final_ee_goal
-        )
-
-        _write_benchmark_goal_b3()
-
-        # This observation is t=0 of the measured transfer.
-        obs_dict = benchmark_env._get_observations()
-
-        print()
-        print("=" * 100)
-        print("RL COMPARISON BENCHMARK STEP — t = 0")
-        print("=" * 100)
-        print(
-            "body position      :",
-            pre_body_pos_b3[0]
-            .detach()
-            .cpu()
-            .numpy(),
-        )
-        print(
-            "body speed         :",
-            float(
-                torch.linalg.norm(
-                    pre_body_vel_b3[0]
-                ).item()
-            ),
-            "m/s",
-        )
-        print(
-            "EE position        :",
-            pre_ee_pos_b3[0]
-            .detach()
-            .cpu()
-            .numpy(),
-        )
-        print(
-            "EE speed           :",
-            float(
-                torch.linalg.norm(
-                    pre_ee_vel_b3[0]
-                ).item()
-            ),
-            "m/s",
-        )
-        print(
-            "goal offset        :",
-            goal_offset_b3[0]
-            .detach()
-            .cpu()
-            .numpy(),
-        )
-        print(
-            "final EE goal      :",
-            benchmark_final_ee_goal[0]
-            .detach()
-            .cpu()
-            .numpy(),
-        )
-        print(
-            "mass               :",
-            float(
-                benchmark_env._robot_mass[benchmark_idx].item()
-            ),
-        )
-        print(
-            "k_eta              :",
-            float(
-                benchmark_env._k_eta[benchmark_idx].item()
-            ),
-        )
-        print(
-            "tau_m              :",
-            float(
-                benchmark_env._tau_m[benchmark_idx].item()
-            ),
-        )
-        print(
-            "k_torque           :",
-            float(
-                benchmark_env._k_torque[benchmark_idx].item()
-            ),
-        )
-        print("=" * 100)
-        print()
-
-    # MELLINGER_COMPARE_CAPTURE_V1
+    # B3_GEOMETRIC_COMPARE_CAPTURE_V1
     # -----------------------------------------------------------------
     # OPT-IN ONLY.
     #
@@ -2665,16 +2061,19 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: RslRlOnPolic
     # print("starting norm: ", torch.norm(ee_start - goal_start, dim=1))
     # input("Check and press Enter to continue...")
     # import code; code.interact(local=locals())
-    if args_cli.compare_b3_geometric:
-        max_steps = int(
-            comparison_measurement_episode_length_s
-            * env_cfg.policy_rate_hz
-        )
-    else:
-        max_steps = int(
-            env_cfg.episode_length_s
-            * env_cfg.policy_rate_hz
-        )
+    max_steps = int(
+        env_cfg.episode_length_s
+        * env_cfg.policy_rate_hz
+    )
+
+    # Comparison trace is intentionally limited to the FIRST continuous
+    # episode of the followed robot. The normal multi-environment evaluation
+    # continues unchanged after that robot resets.
+    compare_rl_trace_states_v2 = []
+    compare_rl_trace_active_v2 = bool(
+        args_cli.compare_b3_geometric
+    )
+    compare_rl_trace_done_step_v2 = None
 
 
     full_state_size = obs_dict["full_state"].shape[1]
@@ -2700,6 +2099,19 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: RslRlOnPolic
                 #     actions = agent.get_action(obs_dict["gc"])
                 # else:
                 #     actions = agent(obs_dict)
+                if (
+                    compare_rl_trace_active_v2
+                    and args_cli.compare_b3_geometric
+                ):
+                    compare_rl_trace_states_v2.append(
+                        obs_dict["full_state"][
+                            int(args_cli.follow_robot)
+                        ]
+                        .detach()
+                        .cpu()
+                        .clone()
+                    )
+
                 if args_cli.baseline:
                     actions = agent.get_action(obs_dict["gc"])
                 else:
@@ -2726,6 +2138,27 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: RslRlOnPolic
                     # Extract the original dictionary for the next iteration
                     obs_dict = extras.get("observations", envs.unwrapped._get_observations())
                     info = extras
+
+                    if (
+                        compare_rl_trace_active_v2
+                        and args_cli.compare_b3_geometric
+                        and bool(
+                            dones[
+                                int(args_cli.follow_robot)
+                            ].item()
+                        )
+                    ):
+                        compare_rl_trace_active_v2 = False
+                        compare_rl_trace_done_step_v2 = (
+                            steps + 1
+                        )
+                        print(
+                            "[B3 geometric comparison] "
+                            "selected RL episode ended after "
+                            f"{compare_rl_trace_done_step_v2} steps; "
+                            "comparison trace frozen here."
+                        )
+
                 rewards[:, steps] = reward.detach()
 
                 steps += 1
@@ -2878,6 +2311,20 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: RslRlOnPolic
                     "rl_trace.pt",
                 )
 
+                if not compare_rl_trace_states_v2:
+                    raise RuntimeError(
+                        "Comparison RL trace contains no samples."
+                    )
+
+                compare_rl_trace_tensor_v2 = torch.stack(
+                    compare_rl_trace_states_v2,
+                    dim=0,
+                )
+
+                compare_rl_trace_steps_v2 = int(
+                    compare_rl_trace_tensor_v2.shape[0]
+                )
+
                 torch.save(
                     {
                         "schema": (
@@ -2889,26 +2336,29 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: RslRlOnPolic
                         "policy_rate_hz": float(
                             env_cfg.policy_rate_hz
                         ),
-                        "steps": int(
-                            steps
+                        "steps": (
+                            compare_rl_trace_steps_v2
                         ),
                         "physical_duration_s": (
-                            float(steps)
+                            float(
+                                compare_rl_trace_steps_v2
+                            )
                             / float(
                                 env_cfg.policy_rate_hz
                             )
+                        ),
+                        "ended_on_first_done": (
+                            compare_rl_trace_done_step_v2
+                            is not None
+                        ),
+                        "first_done_step": (
+                            compare_rl_trace_done_step_v2
                         ),
                         "video_length_rl_steps": int(
                             args_cli.video_length
                         ),
                         "full_state": (
-                            full_states[
-                                compare_robot_v2,
-                                :steps,
-                            ]
-                            .detach()
-                            .cpu()
-                            .clone()
+                            compare_rl_trace_tensor_v2
                         ),
                     },
                     rl_trace_path_v2,
@@ -3018,10 +2468,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg, agent_cfg: RslRlOnPolic
                     ),
                 ]
 
-                if args_cli.video:
-                    replay_command_v2.append(
-                        "--video"
-                    )
 
                 replay_device_v2 = str(
                     env_cfg.sim.device
