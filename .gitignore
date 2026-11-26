@@ -196,3 +196,4 @@ rl/logs/
 *.pre_obs
 *.pre_zpen
 eval_*.log
+archive/
